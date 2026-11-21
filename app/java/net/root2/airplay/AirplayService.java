@@ -67,6 +67,7 @@ public final class AirplayService extends Service {
             wifiLock.acquire();
         }
 
+        VolumeLink volumeLink = new VolumeLink(app);
         long id = deviceId();
         String name = "NUGU " + String.format(Locale.US, "%06X", id & 0xFFFFFFL);
         File coverArt = new File(getCacheDir(), "coverart");
@@ -74,7 +75,7 @@ public final class AirplayService extends Service {
         File config = new File(getFilesDir(), "shairport-sync.conf");
         FileOutputStream out = new FileOutputStream(config);
         try {
-            out.write(config(name, id, coverArt.getPath()).getBytes("UTF-8"));
+            out.write(config(name, id, coverArt.getPath(), volumeLink.port()).getBytes("UTF-8"));
         } finally {
             out.close();
         }
@@ -114,20 +115,21 @@ public final class AirplayService extends Service {
     }
 
     // No port: Shairport always uses 7000 for AirPlay 2 and 5000 for classic AirPlay.
-    private static String config(String name, long id, String coverArtDirectory) {
+    private static String config(String name, long id, String coverArtDirectory, int metadataPort) {
         return "general = {\n"
                 + "  name = \"" + name + "\";\n"
                 + "  output_backend = \"audiotrack\";\n"
                 + "  service_type = \"auto\"; // AirPlay 2 when NQPTP's shared memory exists, else classic\n"
                 + "  airplay_device_id = " + String.format(Locale.US, "0x%012XL", id) + ";\n"
-                + "  ignore_volume_control = \"no\";\n"
-                + "  volume_range_db = 40;\n"
+                + "  ignore_volume_control = \"yes\"; // VolumeLink maps the sender's volume onto the music volume\n"
                 + "  audio_backend_buffer_desired_length_in_seconds = 0.5;\n"
                 + "};\n"
                 + "metadata = {\n"
                 + "  enabled = \"yes\";\n"
                 + "  include_cover_art = \"yes\";\n"
                 + "  cover_art_cache_directory = \"" + coverArtDirectory + "\";\n"
+                + "  socket_address = \"127.0.0.1\";\n"
+                + "  socket_port = " + metadataPort + ";\n"
                 + "};\n"
                 + "diagnostics = {\n"
                 + "  statistics = \"yes\";\n"

@@ -38,6 +38,13 @@ public final class Engine {
     /** Asks Shairport to exit cleanly (mDNS goodbyes), which ends the process. */
     public static native void stop();
 
+    /** Patch 0010: sets the sender's volume, AirPlay's -30..0 dB or -144 (mute). AirPlay 2 only; no session: nothing. */
+    private static native void remoteVolume(double airplayVolume);
+
+    static void senderVolume(double airplayVolume) {
+        remoteVolume(airplayVolume);
+    }
+
     // ---- mDNS: Shairport's "android" backend registers its services with NsdManager ----
 
     static volatile NsdManager nsd;

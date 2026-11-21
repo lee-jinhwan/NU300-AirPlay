@@ -39,6 +39,13 @@ docker buildx build --platform linux/amd64 --target jnilibs --output type=local,
 ./app/build.sh <versionCode> <versionName>     # -> app/out/nu300-airplay-v<vc>-platform.apk
 ```
 
+## Volume (versionCode 5)
+`VolumeLink`: the sender's volume slider and the speaker's music volume (`STREAM_MUSIC`, 0..100) are one volume.
+Shairport plays at full scale (`ignore_volume_control = "yes"`) and reports the sender's volume as `ssnc/pvol`
+metadata over loopback UDP; the app sets the music volume from it (-30..0 dB linear onto 0..max, -144 = 0).
+A change made on the speaker (voice, touch) goes back to the sender through `Engine.remoteVolume`, AirPlay 2 only.
+Not checked on the device with a real sender yet (2026-11-22): the app starts and listens, nothing more.
+
 ## Ports
 | port | protocol | who | needs |
 |---|---|---|---|
