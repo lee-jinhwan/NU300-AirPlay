@@ -1,0 +1,13 @@
+diff --git a/metadata/multicast.c b/metadata/multicast.c
+index c7f7245..ab36bb4 100644
+--- a/metadata/multicast.c
++++ b/metadata/multicast.c
+@@ -42,7 +42,7 @@ void metadata_create_multicast_socket(void) {
+     } else {
+       int buffer_size = METADATA_SNDBUF;
+       setsockopt(metadata_sock, SOL_SOCKET, SO_SNDBUF, &buffer_size, sizeof(buffer_size));
+-      bzero((char *)&metadata_sockaddr, sizeof(metadata_sockaddr));
++      memset(&metadata_sockaddr, 0, sizeof(metadata_sockaddr));
+       metadata_sockaddr.sin_family = AF_INET;
+       metadata_sockaddr.sin_addr.s_addr = inet_addr(config.metadata_sockaddr);
+       metadata_sockaddr.sin_port = htons(config.metadata_sockport);

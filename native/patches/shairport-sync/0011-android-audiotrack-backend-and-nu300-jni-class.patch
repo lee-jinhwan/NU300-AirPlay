@@ -1,0 +1,404 @@
+From: Jinhwan Lee <30802282+lee-jinhwan@users.noreply.github.com>
+Subject: [PATCH] android: AudioTrack output backend; JNI class net.root2.airplay.Engine
+
+Android 7.0 (NU300, API 24) has no AAudio. The "audiotrack" backend sends the frames through
+android.c to the app's android.media.AudioTrack and reads the output delay from
+AudioTrack.getTimestamp(). The JNI class becomes net.root2.airplay.Engine.
+
+Upstream: not submitted (NU300 only)
+---
+diff -ruN a/Makefile.am b/Makefile.am
+--- a/Makefile.am	2026-11-22 01:23:35
++++ b/Makefile.am	2026-11-22 01:23:35
+@@ -119,6 +119,10 @@
+ shairport_sync_SOURCES += audio_aaudio.c
+ endif
+ 
++if USE_AUDIOTRACK
++shairport_sync_SOURCES += audio_audiotrack.c
++endif
++
+ if USE_PIPE
+ shairport_sync_SOURCES += audio_pipe.c
+ endif
+diff -ruN a/android.c b/android.c
+--- a/android.c	2026-11-22 01:23:35
++++ b/android.c	2026-11-22 01:23:35
+@@ -1,5 +1,5 @@
+ /*
+- * Shairport Sync as an Android JNI library, for com.hkfuertes.shairport.Engine.
++ * Shairport Sync as an Android JNI library, for net.root2.airplay.Engine.
+  *
+  * The app runs it in a process of its own (one run per process): Engine.run() calls
+  * shairport_main() and never returns, because Shairport ends the process through exit().
+@@ -33,17 +33,23 @@
+ static JavaVM *java_vm;
+ static jclass engine_class;
+ static jmethodID publish_method, unpublish_method, now_playing_method;
++static jmethodID audio_open_method, audio_write_method, audio_delay_method, audio_close_method;
++static pthread_key_t audio_env_key; // the player thread stays attached to the VM until it ends
+ static void now_playing(struct metadata_bundle *m);
+ static pthread_t log_thread;
+ static int log_forwarding;
+ 
++static void audio_thread_detach(__attribute__((unused)) void *env) {
++  (*java_vm)->DetachCurrentThread(java_vm);
++}
++
+ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, __attribute__((unused)) void *reserved) {
+   JNIEnv *env;
+   java_vm = vm;
+   if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK)
+     return JNI_ERR;
+   // Native threads can't find app classes later (system class loader): keep them from here.
+-  jclass engine = (*env)->FindClass(env, "com/hkfuertes/shairport/Engine");
++  jclass engine = (*env)->FindClass(env, "net/root2/airplay/Engine");
+   if (engine == NULL)
+     return JNI_ERR;
+   engine_class = (*env)->NewGlobalRef(env, engine);
+@@ -51,7 +57,17 @@
+       (*env)->GetStaticMethodID(env, engine, "mdnsPublish", "(Ljava/lang/String;[BI[[B)V");
+   unpublish_method = (*env)->GetStaticMethodID(env, engine, "mdnsUnpublish", "()V");
+   now_playing_method = (*env)->GetStaticMethodID(env, engine, "nowPlaying", "([B[B[B[BIJJDZ)V");
+-  return publish_method && unpublish_method && now_playing_method ? JNI_VERSION_1_6 : JNI_ERR;
++  audio_open_method = (*env)->GetStaticMethodID(env, engine, "audioOpen", "(III)I");
++  audio_write_method =
++      (*env)->GetStaticMethodID(env, engine, "audioWrite", "(Ljava/nio/ByteBuffer;I)I");
++  audio_delay_method = (*env)->GetStaticMethodID(env, engine, "audioDelay", "()J");
++  audio_close_method = (*env)->GetStaticMethodID(env, engine, "audioClose", "()V");
++  if (pthread_key_create(&audio_env_key, audio_thread_detach) != 0)
++    return JNI_ERR;
++  return publish_method && unpublish_method && now_playing_method && audio_open_method &&
++                 audio_write_method && audio_delay_method && audio_close_method
++             ? JNI_VERSION_1_6
++             : JNI_ERR;
+ }
+ 
+ // App processes have stdout and stderr on /dev/null; Shairport logs to stderr.
+@@ -76,7 +92,7 @@
+   _exit(exit_status);
+ }
+ 
+-JNIEXPORT jint JNICALL Java_com_hkfuertes_shairport_Engine_run(JNIEnv *env,
++JNIEXPORT jint JNICALL Java_net_root2_airplay_Engine_run(JNIEnv *env,
+                                                                __attribute__((unused)) jclass c,
+                                                                jobjectArray arguments) {
+   int fds[2];
+@@ -101,7 +117,7 @@
+   return shairport_main(argc, argv);
+ }
+ 
+-JNIEXPORT void JNICALL Java_com_hkfuertes_shairport_Engine_stop(__attribute__((unused)) JNIEnv *env,
++JNIEXPORT void JNICALL Java_net_root2_airplay_Engine_stop(__attribute__((unused)) JNIEnv *env,
+                                                                 __attribute__((unused)) jclass c) {
+   exit_request(EXIT_SUCCESS);
+ }
+@@ -131,7 +147,7 @@
+ 
+ // fd: the tap's socket, Shairport's from now on (-1: no tap). silent: this device plays zeros
+ // meanwhile; AAudio keeps running, so its clock still paces Shairport, and the other app.
+-JNIEXPORT void JNICALL Java_com_hkfuertes_shairport_Engine_audioTap(
++JNIEXPORT void JNICALL Java_net_root2_airplay_Engine_audioTap(
+     __attribute__((unused)) JNIEnv *env, __attribute__((unused)) jclass c, jint fd,
+     jboolean silent) {
+   int type = 0;
+@@ -153,7 +169,7 @@
+ }
+ 
+ // The volume the other app plays at, in percent: the app's, when it keeps the audio at full scale.
+-JNIEXPORT void JNICALL Java_com_hkfuertes_shairport_Engine_tapVolume(
++JNIEXPORT void JNICALL Java_net_root2_airplay_Engine_tapVolume(
+     __attribute__((unused)) JNIEnv *env, __attribute__((unused)) jclass c, jint percent) {
+   pthread_mutex_lock(&tap_lock);
+   tap_volume = percent;
+@@ -326,12 +342,79 @@
+ // AirPlay 2 only (its event channel). Classic AirPlay's DACP needs mDNS browsing, which the
+ // android backend doesn't do. No session: nothing happens.
+ 
+-JNIEXPORT void JNICALL Java_com_hkfuertes_shairport_Engine_remoteCommand(
++JNIEXPORT void JNICALL Java_net_root2_airplay_Engine_remoteCommand(
+     __attribute__((unused)) JNIEnv *env, __attribute__((unused)) jclass c, jint command) {
+   remote_simple_command((simple_command_t)command);
+ }
+ 
+-JNIEXPORT void JNICALL Java_com_hkfuertes_shairport_Engine_remoteVolume(
++JNIEXPORT void JNICALL Java_net_root2_airplay_Engine_remoteVolume(
+     __attribute__((unused)) JNIEnv *env, __attribute__((unused)) jclass c, jdouble volume) {
+   remote_set_airplay_volume(volume);
++}
++
++// The "audiotrack" output backend (audio_audiotrack.c): Android 7 has no AAudio, so the frames go
++// to the app's android.media.AudioTrack (Engine.audioOpen/audioWrite/audioDelay/audioClose). The
++// calling thread (Shairport's player) is attached once and detached when it ends.
++
++static JNIEnv *audio_env(void) {
++  JNIEnv *env = NULL;
++  if ((*java_vm)->GetEnv(java_vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK)
++    return env;
++  if ((*java_vm)->AttachCurrentThread(java_vm, &env, NULL) != JNI_OK)
++    return NULL;
++  pthread_setspecific(audio_env_key, env);
++  return env;
++}
++
++static int audio_failed(JNIEnv *env) {
++  if ((*env)->ExceptionCheck(env)) {
++    (*env)->ExceptionDescribe(env);
++    (*env)->ExceptionClear(env);
++    return 1;
++  }
++  return 0;
++}
++
++int android_audio_open(int rate, int channels, int buffer_frames) {
++  JNIEnv *env = audio_env();
++  if (env == NULL)
++    return -1;
++  jint result = (*env)->CallStaticIntMethod(env, engine_class, audio_open_method, (jint)rate,
++                                            (jint)channels, (jint)buffer_frames);
++  return audio_failed(env) ? -1 : result;
++}
++
++// Blocks while the AudioTrack buffer is full. Returns the frames written, or a negative error.
++int android_audio_write(void *buf, int frames, int bytes_per_frame) {
++  JNIEnv *env = audio_env();
++  if (env == NULL)
++    return -1;
++  jobject buffer = (*env)->NewDirectByteBuffer(env, buf, (jlong)frames * bytes_per_frame);
++  if (buffer == NULL) {
++    audio_failed(env);
++    return -1;
++  }
++  jint result = (*env)->CallStaticIntMethod(env, engine_class, audio_write_method, buffer,
++                                            (jint)(frames * bytes_per_frame));
++  (*env)->DeleteLocalRef(env, buffer);
++  if (audio_failed(env))
++    return -1;
++  return result < 0 ? result : result / bytes_per_frame;
++}
++
++// Frames written but not yet heard.
++long android_audio_delay(void) {
++  JNIEnv *env = audio_env();
++  if (env == NULL)
++    return 0;
++  jlong result = (*env)->CallStaticLongMethod(env, engine_class, audio_delay_method);
++  return audio_failed(env) ? 0 : (long)result;
++}
++
++void android_audio_close(void) {
++  JNIEnv *env = audio_env();
++  if (env == NULL)
++    return;
++  (*env)->CallStaticVoidMethod(env, engine_class, audio_close_method);
++  audio_failed(env);
+ }
+diff -ruN a/audio.c b/audio.c
+--- a/audio.c	2026-11-22 01:23:35
++++ b/audio.c	2026-11-22 01:23:35
+@@ -61,8 +61,14 @@
+ #ifdef CONFIG_AAUDIO
+ extern audio_output audio_aaudio;
+ #endif
++#ifdef CONFIG_AUDIOTRACK
++extern audio_output audio_audiotrack;
++#endif
+ 
+ static audio_output *outputs[] = {
++#ifdef CONFIG_AUDIOTRACK
++    &audio_audiotrack,
++#endif
+ #ifdef CONFIG_AAUDIO
+     &audio_aaudio,
+ #endif
+diff -ruN a/audio_audiotrack.c b/audio_audiotrack.c
+--- a/audio_audiotrack.c	1970-01-01 09:00:00
++++ b/audio_audiotrack.c	2026-11-22 01:23:35
+@@ -0,0 +1,158 @@
++/*
++ * Android AudioTrack output for Shairport Sync.
++ *
++ * For Android versions without AAudio (before 8.1). The frames go through JNI (android.c) to the
++ * app's android.media.AudioTrack, which also reports how many written frames are not heard yet
++ * (AudioTrack.getTimestamp), so Shairport's synchronisation works as with ALSA.
++ *
++ * Permission is hereby granted, free of charge, to any person
++ * obtaining a copy of this software and associated documentation
++ * files (the "Software"), to deal in the Software without
++ * restriction, including without limitation the rights to use,
++ * copy, modify, merge, publish, distribute, sublicense, and/or
++ * sell copies of the Software, and to permit persons to whom the
++ * Software is furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be
++ * included in all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
++ * OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
++ * HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
++ * WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++ * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
++ * OTHER DEALINGS IN THE SOFTWARE.
++ */
++
++#include "audio.h"
++#include "common.h"
++#include <pthread.h>
++#include <stdint.h>
++
++// android.c
++int android_audio_open(int rate, int channels, int buffer_frames);
++int android_audio_write(void *buf, int frames, int bytes_per_frame);
++long android_audio_delay(void);
++void android_audio_close(void);
++
++static pthread_mutex_t audiotrack_mutex = PTHREAD_MUTEX_INITIALIZER;
++static int32_t current_encoded_output_format;
++static int32_t rate, channels;
++static int is_open;
++
++static void close_track(void) {
++  if (is_open) {
++    android_audio_close();
++    is_open = 0;
++  }
++}
++
++static int open_track(void) {
++  // The whole desired length, as the aaudio backend does: writes block when it is full.
++  int buffer_frames = (int)(config.audio_backend_buffer_desired_length * rate);
++  if (android_audio_open(rate, channels, buffer_frames) != 0) {
++    warn("audiotrack: could not open a %d Hz, %d channel track.", rate, channels);
++    is_open = 0;
++    return -1;
++  }
++  debug(1, "audiotrack: opened a %d Hz, %d channel track with %d frames of buffer.", rate,
++        channels, buffer_frames);
++  is_open = 1;
++  return 0;
++}
++
++static int init(__attribute__((unused)) int argc, __attribute__((unused)) char **argv) {
++  config.audio_backend_buffer_desired_length = 0.5;
++  config.audio_backend_latency_offset = 0;
++  parse_audio_options("audiotrack", (1 << SPS_FORMAT_S16_LE),
++                      (1 << SPS_RATE_44100) | (1 << SPS_RATE_48000), (1 << 2));
++  return 0;
++}
++
++static void deinit(void) {
++  pthread_mutex_lock_and_cleanup_push(&audiotrack_mutex);
++  close_track();
++  pthread_cleanup_pop(1);
++}
++
++static int32_t get_configuration(unsigned int channel_count, unsigned int sample_rate,
++                                 unsigned int format) {
++  return search_for_suitable_configuration(channel_count, sample_rate, format, NULL);
++}
++
++static int configure(int32_t requested_encoded_format, char **channel_map) {
++  int response = 0;
++  pthread_mutex_lock_and_cleanup_push(&audiotrack_mutex);
++  if (requested_encoded_format != current_encoded_output_format || is_open == 0) {
++    close_track();
++    rate = RATE_FROM_ENCODED_FORMAT(requested_encoded_format);
++    channels = CHANNELS_FROM_ENCODED_FORMAT(requested_encoded_format);
++    current_encoded_output_format = requested_encoded_format;
++    response = open_track();
++  }
++  pthread_cleanup_pop(1);
++  if (channel_map != NULL)
++    *channel_map = NULL;
++  return response;
++}
++
++static int play(void *buf, int frames, __attribute__((unused)) int sample_type,
++                __attribute__((unused)) uint32_t timestamp,
++                __attribute__((unused)) uint64_t playtime) {
++  int response = 0;
++  pthread_mutex_lock_and_cleanup_push(&audiotrack_mutex);
++  if (is_open == 0 && current_encoded_output_format != 0)
++    open_track(); // after a flush
++  if (is_open != 0 && frames > 0) {
++    int written = android_audio_write(buf, frames, channels * 2);
++    if (written < 0) {
++      warn("audiotrack: write failed: %d.", written);
++      close_track();
++      response = -1;
++    }
++  }
++  pthread_cleanup_pop(1);
++  return response;
++}
++
++static int delay(long *the_delay) {
++  long frames = 0;
++  pthread_mutex_lock_and_cleanup_push(&audiotrack_mutex);
++  if (is_open != 0)
++    frames = android_audio_delay();
++  pthread_cleanup_pop(1);
++  if (frames < 0)
++    frames = 0;
++  if (the_delay != NULL)
++    *the_delay = frames;
++  return 0;
++}
++
++// Close instead of pause+flush, so the written count and the timestamp position both restart at
++// zero; reopening costs a few ms per flush (track skip, pause).
++static void flush(void) {
++  pthread_mutex_lock_and_cleanup_push(&audiotrack_mutex);
++  close_track();
++  pthread_cleanup_pop(1);
++}
++
++static void stop(void) { flush(); }
++
++audio_output audio_audiotrack = {.name = "audiotrack",
++                                 .help = NULL,
++                                 .init = &init,
++                                 .deinit = &deinit,
++                                 .prepare = NULL,
++                                 .get_configuration = &get_configuration,
++                                 .configure = &configure,
++                                 .play = &play,
++                                 .stop = &stop,
++                                 .is_running = NULL,
++                                 .flush = &flush,
++                                 .delay = &delay,
++                                 .stats = NULL,
++                                 .volume = NULL,
++                                 .parameters = NULL,
++                                 .mute = NULL};
+diff -ruN a/common.c b/common.c
+--- a/common.c	2026-11-22 01:23:35
++++ b/common.c	2026-11-22 01:23:35
+@@ -2066,6 +2066,9 @@
+ #ifdef CONFIG_AAUDIO
+     strcat(version_string, "-aaudio");
+ #endif
++#ifdef CONFIG_AUDIOTRACK
++    strcat(version_string, "-audiotrack");
++#endif
+ #ifdef CONFIG_PIPE
+     strcat(version_string, "-pipe");
+ #endif
+diff -ruN a/configure.ac b/configure.ac
+--- a/configure.ac	2026-11-22 01:23:35
++++ b/configure.ac	2026-11-22 01:23:35
+@@ -99,6 +99,12 @@
+ fi
+ AM_CONDITIONAL([USE_AAUDIO], [test "x$with_aaudio" = "xyes"])
+ 
++AC_ARG_WITH([audiotrack],[AS_HELP_STRING([--with-audiotrack],[include the Android AudioTrack back end (through the app's JNI class; works before Android 8.1)])])
++if test "x$with_audiotrack" = "xyes" ; then
++  AC_DEFINE([CONFIG_AUDIOTRACK], 1, [Include an audio backend for Android AudioTrack.])
++fi
++AM_CONDITIONAL([USE_AUDIOTRACK], [test "x$with_audiotrack" = "xyes"])
++
+ AC_ARG_WITH([pipe],[AS_HELP_STRING([--with-pipe],[build the unix pipe backend (not the PipeWire backend!) into Shairport Sync])])
+ if test "x$with_pipe" = "xyes" ; then
+   AC_DEFINE([CONFIG_PIPE], 1, [Include an audio backend to output to a unix pipe.])
