@@ -15,6 +15,9 @@ Engine build, patches 0001–0010 and the NQPTP patches come from
 - Patch `0011`: output backend `audiotrack`. Android 7 has no AAudio, so the frames go through JNI to
   `android.media.AudioTrack`; the output delay comes from `AudioTrack.getTimestamp()`. The JNI class is
   `net.root2.airplay.Engine`.
+- Patch `0012`: a connection whose first bytes are not RTSP gets `400` and is closed. Upstream keeps it open; the
+  preinstalled app `com.skt.prod.together` probes the AirPlay port from localhost every 3 seconds and never closes,
+  which piled up one thread and one socket per probe (258 after 13 minutes, limit 1024 files).
 - FFmpeg also builds the `pcm_s16be` decoder: senders that announce L16 (pyatv, Home Assistant) need it.
 - The app is plain Java built with javac/d8/aapt2 (`app/build.sh`), platform-signed, no Gradle or Kotlin.
 - No `su`: the app never starts NQPTP. It reads `/dev/shm/nqptp`, which the firmware service creates.
@@ -51,3 +54,21 @@ ports" means running NQPTP with the right to bind 319/320.
 ## Device identity
 Name `NUGU <last 6 hex digits of the Wi-Fi MAC>`; AirPlay device ID = the Wi-Fi MAC (`wlan0`), falling back to
 `ANDROID_ID`. Unit `NU300_123456` advertises `NUGU 123456`.
+
+## Status (2026-11-22, unit `NU300_123456`)
+Checked on the device:
+- Firmware 28520705 installed through OTA; the unit reports 28520705 and is not offered firmware again.
+- `nqptp` service running as root (`u:r:nu300ctrl:s0`), UDP 319 and 320 bound, `/dev/shm/nqptp` present.
+  From the Mac, UDP 319/320 give no port-unreachable (321 does).
+- App versionCode 4: "Startup in AirPlay 2 mode", TCP 7000 listening, `_airplay._tcp` and `_raop._tcp` advertised as
+  `NUGU 123456`, `GET /info` answers 200 with the device ID `02:00:00:12:34:56`.
+- Classic AirPlay (before the firmware, app v3): a 12 s tone from pyatv played through AudioTrack,
+  sync error -0.01 ms, no missing or late packets.
+
+Not checked:
+- Playback from an Apple sender (iPhone, Mac, HomePod group) over AirPlay 2, and multi-room sync by ear.
+  pyatv cannot test it: it asks for NTP timing, which Shairport Sync answers with 501 (it supports PTP only).
+- The now-playing screen with AirPlay 2 metadata, volume from the sender, long sessions, Wi-Fi power save.
+- Whether `AudioTrack.getTimestamp()` on this audio HAL is accurate enough for tight multi-room sync.
+  If the speaker is audibly early or late against a HomePod, set `audio_backend_latency_offset_in_seconds`
+  in `AirplayService.config()`.
