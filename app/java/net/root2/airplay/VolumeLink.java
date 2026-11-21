@@ -5,6 +5,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.media.AudioManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import java.io.IOException;
 import java.net.DatagramPacket;
@@ -18,14 +21,31 @@ import java.util.concurrent.Executors;
  * Shairport plays at full scale (ignore_volume_control) and reports the sender's volume as
  * "ssnc/pvol" metadata over loopback UDP; that sets STREAM_MUSIC. A change of STREAM_MUSIC made on
  * the speaker (voice, touch) goes back to the sender, which AirPlay 2 only allows.
+ *
+ * Both directions are asynchronous, so neither reacts to single events (version 5 did, and the two
+ * sides chased each other's stale values):
+ * - Speaker to sender: only once the speaker's volume has been still for SETTLE_MS and the sender
+ *   has been quiet for SENDER_QUIET_MS, and then from the volume the speaker has at that moment.
+ * - Sender to speaker: at once, except for HOLD_MS after the app told the sender a volume. The
+ *   sender answers that in steps (Shairport notifies it in 0.09 steps); only where it ends up counts.
+ * All state is confined to the main thread.
  */
 public final class VolumeLink {
     private static final String TAG = "NuAirplay";
+    private static final long SETTLE_MS = 400;
+    private static final long SENDER_QUIET_MS = 1000;
+    private static final long HOLD_MS = 1500;
+
     private final AudioManager audio;
     private final DatagramSocket socket;
+    private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService toSender = Executors.newSingleThreadExecutor();
+    private final Runnable settle = new Settle(this);
+    private final Runnable release = new Release(this);
     /** The sender's volume as last reported: -144 (mute) or -30..0 dB. NaN before the first report. */
-    private volatile double senderVolume = Double.NaN;
+    private double senderVolume = Double.NaN;
+    private long senderAt;  // uptime of the last report from the sender
+    private long holdUntil; // reports from the sender are not applied before this uptime
 
     public VolumeLink(Context context) throws IOException {
         audio = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
@@ -54,6 +74,8 @@ public final class VolumeLink {
         return index <= 0 ? -144.0 : index * 30.0 / max - 30.0;
     }
 
+    // ---- sender to speaker ----
+
     private static final class Listener implements Runnable {
         private final VolumeLink link;
         Listener(VolumeLink link) { this.link = link; }
@@ -76,7 +98,8 @@ public final class VolumeLink {
                     }
                     String data = new String(buffer, 8, packet.getLength() - 8, "UTF-8");
                     int comma = data.indexOf(',');
-                    link.fromSender(Double.parseDouble(comma < 0 ? data : data.substring(0, comma)));
+                    double volume = Double.parseDouble(comma < 0 ? data : data.substring(0, comma));
+                    link.main.post(new FromSender(link, volume));
                 } catch (Throwable t) {
                     Log.w(TAG, "volume link: bad metadata packet: " + t);
                 }
@@ -84,22 +107,61 @@ public final class VolumeLink {
         }
     }
 
-    private void fromSender(double airplayVolume) {
-        senderVolume = airplayVolume;
+    private static final class FromSender implements Runnable {
+        private final VolumeLink link;
+        private final double volume;
+        FromSender(VolumeLink link, double volume) { this.link = link; this.volume = volume; }
+        public void run() {
+            link.senderVolume = volume;
+            link.senderAt = SystemClock.uptimeMillis();
+            if (link.senderAt < link.holdUntil) {
+                return; // the sender is answering what the app told it: Release applies where it ends up
+            }
+            link.applySenderVolume();
+        }
+    }
+
+    private static final class Release implements Runnable {
+        private final VolumeLink link;
+        Release(VolumeLink link) { this.link = link; }
+        public void run() {
+            link.applySenderVolume();
+        }
+    }
+
+    private void applySenderVolume() {
+        if (Double.isNaN(senderVolume)) {
+            return;
+        }
         int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-        int index = toIndex(airplayVolume, max);
+        int index = toIndex(senderVolume, max);
         if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) != index) {
             audio.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0);
+            Log.i(TAG, "volume link: sender " + senderVolume + " dB, music volume " + index + "/" + max);
         }
-        Log.i(TAG, "volume link: sender " + airplayVolume + " dB, music volume " + index + "/" + max);
     }
+
+    // ---- speaker to sender ----
 
     private static final class Changed extends BroadcastReceiver {
         private final VolumeLink link;
         Changed(VolumeLink link) { this.link = link; }
         public void onReceive(Context context, Intent intent) {
+            int stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", AudioManager.STREAM_MUSIC);
+            if (stream != AudioManager.STREAM_MUSIC) {
+                return;
+            }
+            link.main.removeCallbacks(link.settle);
+            link.main.postDelayed(link.settle, SETTLE_MS);
+        }
+    }
+
+    private static final class Settle implements Runnable {
+        private final VolumeLink link;
+        Settle(VolumeLink link) { this.link = link; }
+        public void run() {
             try {
-                link.fromSpeaker();
+                link.settled();
             } catch (Throwable t) {
                 Log.w(TAG, "volume link: " + t);
             }
@@ -114,19 +176,28 @@ public final class VolumeLink {
         }
     }
 
-    /** The speaker's music volume changed. Nothing to do when it already matches the sender's (no echo). */
-    private void fromSpeaker() {
-        double known = senderVolume;
-        if (Double.isNaN(known)) {
+    /** The speaker's music volume has been still for SETTLE_MS. */
+    private void settled() {
+        if (Double.isNaN(senderVolume)) {
             return; // no sender has set a volume yet
+        }
+        long now = SystemClock.uptimeMillis();
+        long wait = Math.max(senderAt + SENDER_QUIET_MS, holdUntil) - now;
+        if (wait > 0) { // the sender is moving the volume: look again once it has stopped
+            main.removeCallbacks(settle);
+            main.postDelayed(settle, wait + 50);
+            return;
         }
         int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
         int index = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
-        if (toIndex(known, max) == index) {
-            return;
+        if (toIndex(senderVolume, max) == index) {
+            return; // the same volume on both sides: nothing to tell
         }
         double volume = toAirplayVolume(index, max);
         senderVolume = volume;
+        holdUntil = now + HOLD_MS;
+        main.removeCallbacks(release);
+        main.postDelayed(release, HOLD_MS + 50);
         Log.i(TAG, "volume link: music volume " + index + "/" + max + ", telling the sender " + volume + " dB");
         toSender.execute(new Send(volume));
     }

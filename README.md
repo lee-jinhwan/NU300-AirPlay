@@ -39,12 +39,16 @@ docker buildx build --platform linux/amd64 --target jnilibs --output type=local,
 ./app/build.sh <versionCode> <versionName>     # -> app/out/nu300-airplay-v<vc>-platform.apk
 ```
 
-## Volume (versionCode 5)
+## Volume (versionCode 5+)
 `VolumeLink`: the sender's volume slider and the speaker's music volume (`STREAM_MUSIC`, 0..100) are one volume.
 Shairport plays at full scale (`ignore_volume_control = "yes"`) and reports the sender's volume as `ssnc/pvol`
 metadata over loopback UDP; the app sets the music volume from it (-30..0 dB linear onto 0..max, -144 = 0).
 A change made on the speaker (voice, touch) goes back to the sender through `Engine.remoteVolume`, AirPlay 2 only.
-Not checked on the device with a real sender yet (2026-11-22): the app starts and listens, nothing more.
+Version 5 reacted to every single event in both directions and the two sides chased each other's stale values
+(the volume jumped up and down while the slider moved). Since version 6 (versionCode 6): the speaker's volume goes
+to the sender only after it has been still for 0.4 s and the sender has been quiet for 1 s; for 1.5 s after that the
+sender's reports are held and only the last one is applied (Shairport notifies the sender in 0.09 steps).
+Sender to speaker was seen working on the device with version 5 (08:45). Version 6 is not confirmed with a sender yet.
 
 ## Ports
 | port | protocol | who | needs |
