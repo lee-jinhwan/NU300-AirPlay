@@ -101,7 +101,7 @@ While the speaker's assistant listens and answers ("아리야"), AirPlay plays a
   hold; a sentence spoken through the diag command (`diag.sh tts`) ducked for its length and released 0.8 s after
   `SpeechFinished`. Not checked: a spoken "아리야" (the wake-word path is covered by the offline checks only).
 
-## Lyrics (versionCode 11)
+## Lyrics (versionCode 11+)
 A "가사" button appears on the now-playing screen when lyrics were found for the track; it swaps the track's text
 for the lyrics ("가사 닫기" goes back). The choice stays across tracks.
 - Source: AirPlay carries no lyrics (the sender's now-playing info has title, artist, album, length, artwork only),
@@ -117,9 +117,19 @@ for the lyrics ("가사 닫기" goes back). The choice stays across tracks.
   the lyrics, and the highlighted lines at 1:02 and 1:16 match the LRC times (1:00.51 and 1:05.90, next 1:16.99).
   A track that LRCLIB does not have ("HAPPY TOGETHER", 228 s) shows no button. Not checked: a track with plain
   lyrics only, how well the timing holds after a seek, the timing by ear (the screenshots only show the right line).
-- Known flaw: on a track change the hub delivers the new title before the new length, so one lookup goes out with
-  the previous track's length before the right one. Its result is discarded (the key no longer matches); it costs
-  one extra request per track.
+- **Localised names (versionCode 12).** A sender whose Apple Music is set to Korean gives localised names
+  ("캐치 캐치" by "최예나"), while LRCLIB mostly has the original ones ("Catch Catch" by "YENA"), so version 11 found
+  lyrics for few Korean and Japanese tracks. When the given names find no timed lyrics, `Lyrics.originalNames` asks
+  Apple's iTunes Search API (`itunes.apple.com/search`, US and JP catalogues, no key) for "title artist" and takes,
+  per catalogue, the first result whose length is within 2 s; LRCLIB is then asked again under those names.
+  **So the title and artist of such tracks also go to Apple.** Only the first matching result is used: a later
+  one of the same length is usually another song by the same artist. The KR catalogue returns nothing from this
+  API (checked 2026-11-22), which is why US and JP are used.
+  Seen on the device: "네모의 꿈" found as "Square's dream" by "IU", 40 timed lines, and the entry's first lines are
+  that song's. Still without lyrics: tracks LRCLIB does not have under any name, or has without times
+  ("사쿠란보" by 최예나 -> "Sakuranbo" by YENA: plain text only).
+- A lookup starts 0.6 s after a track change and is dropped if the track changed again meanwhile (the hub gives the
+  new title a moment before the new length; version 11 sent one lookup with the old length).
 - Build note: d8 8.2 crashes on javac 21's `MethodParameters` for synthetic methods. A private nested class needs
   an explicit constructor (else `Outer$1`), and a `Comparator<T>` must be `Comparator<Object>` (else a bridge method).
   `app/build.sh` fails early on the first case.
