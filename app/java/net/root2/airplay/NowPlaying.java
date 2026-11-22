@@ -46,6 +46,17 @@ public final class NowPlaying {
         }
     }
 
+    /** Something else the screen shows has changed (the lyrics arrived). */
+    public void notifyObserver() {
+        Observer obs;
+        synchronized (this) {
+            obs = observer;
+        }
+        if (obs != null) {
+            obs.onNowPlayingChanged();
+        }
+    }
+
     /** Returns true when a session became active with this update (the screen should open). */
     public boolean update(String title, String artist, String album, String artworkPath, int state,
             long durationMs, long positionMs, boolean airplay2) {

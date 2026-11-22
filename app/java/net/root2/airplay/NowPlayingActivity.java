@@ -21,6 +21,7 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import java.lang.ref.WeakReference;
 
@@ -35,6 +36,11 @@ public final class NowPlayingActivity extends Activity implements NowPlaying.Obs
     private static final int WHITE_70 = 0xB3FFFFFF;
     private static final int WHITE_45 = 0x73FFFFFF;
     private static final float PAUSED_SCALE = 0.88f;
+    private static final int LYRIC_DIM = 0x59FFFFFF;
+    /** A timed line lights up this much before it is sung. */
+    private static final long LYRIC_LEAD_MS = 300;
+    /** The lyrics stay open from track to track until the button closes them. */
+    private static boolean wantLyrics;
 
     private ImageView background;
     private FrameLayout tile;
@@ -44,6 +50,14 @@ public final class NowPlayingActivity extends Activity implements NowPlaying.Obs
     private TextView artist;
     private TextView album;
     private Line line;
+    private LinearLayout info;
+    private TextView lyricsHeader;
+    private ScrollView lyricsScroll;
+    private LinearLayout lyricsRows;
+    private TextView lyricsButton;
+    private Lyrics.Result shownLyrics;
+    private boolean lyricsOpen;
+    private int lyricLine = -2; // the highlighted timed line; -2: not set yet
     private TextView elapsed;
     private TextView remaining;
     private Handler handler;
@@ -62,8 +76,24 @@ public final class NowPlayingActivity extends Activity implements NowPlaying.Obs
                 a.render();
                 // render() finishes the activity when the session ended: stop ticking then.
                 if (!a.isFinishing()) {
-                    a.handler.postDelayed(this, 500);
+                    a.handler.postDelayed(this, 250);
                 }
+            } catch (Throwable t) {
+                // a rendering error must not crash the app
+            }
+        }
+    }
+
+    /** The lyrics button: opens and closes the lyrics. */
+    private static final class Toggle implements View.OnClickListener {
+        private final WeakReference<NowPlayingActivity> ref;
+        Toggle(NowPlayingActivity a) { ref = new WeakReference<NowPlayingActivity>(a); }
+        public void onClick(View view) {
+            NowPlayingActivity a = ref.get();
+            if (a == null) { return; }
+            try {
+                wantLyrics = !wantLyrics;
+                a.render();
             } catch (Throwable t) {
                 // a rendering error must not crash the app
             }
@@ -192,19 +222,41 @@ public final class NowPlayingActivity extends Activity implements NowPlaying.Obs
             colParams.leftMargin = dp(56);
             content.addView(col, colParams);
 
+            // Either the track (info) or its lyrics (a one-line header and the scrolling text).
+            info = new LinearLayout(this);
+            info.setOrientation(LinearLayout.VERTICAL);
+            col.addView(info, row(0));
+
             TextView label = text(12, WHITE_45, "sans-serif-medium", 1);
             label.setText("AIRPLAY");
             label.setLetterSpacing(0.18f);
-            col.addView(label, row(0));
+            info.addView(label, row(0));
 
             title = text(31, WHITE, "sans-serif-medium", 2);
-            col.addView(title, row(dp(14)));
+            info.addView(title, row(dp(14)));
 
             artist = text(22, WHITE_70, "sans-serif", 1);
-            col.addView(artist, row(dp(8)));
+            info.addView(artist, row(dp(8)));
 
             album = text(16, WHITE_45, "sans-serif", 1);
-            col.addView(album, row(dp(6)));
+            info.addView(album, row(dp(6)));
+
+            lyricsHeader = text(15, WHITE_70, "sans-serif-medium", 1);
+            lyricsHeader.setVisibility(View.GONE);
+            col.addView(lyricsHeader, row(0));
+
+            lyricsScroll = new ScrollView(this);
+            lyricsScroll.setVerticalScrollBarEnabled(false);
+            lyricsScroll.setVerticalFadingEdgeEnabled(true);
+            lyricsScroll.setFadingEdgeLength(dp(40));
+            lyricsScroll.setVisibility(View.GONE);
+            lyricsRows = new LinearLayout(this);
+            lyricsRows.setOrientation(LinearLayout.VERTICAL);
+            lyricsScroll.addView(lyricsRows, new ScrollView.LayoutParams(ScrollView.LayoutParams.MATCH_PARENT,
+                    ScrollView.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(280));
+            scrollParams.topMargin = dp(10);
+            col.addView(lyricsScroll, scrollParams);
 
             line = new Line(this);
             LinearLayout.LayoutParams lineParams = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(5));
@@ -219,6 +271,20 @@ public final class NowPlayingActivity extends Activity implements NowPlaying.Obs
             times.addView(remaining, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
                     FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.END));
             col.addView(times, row(dp(9)));
+
+            // Shown only when lyrics were found for the track.
+            lyricsButton = text(14, WHITE, "sans-serif-medium", 1);
+            GradientDrawable pill = new GradientDrawable();
+            pill.setColor(0x33FFFFFF);
+            pill.setCornerRadius(dp(20));
+            lyricsButton.setBackground(pill);
+            lyricsButton.setPadding(dp(20), dp(11), dp(20), dp(11));
+            lyricsButton.setVisibility(View.INVISIBLE);
+            lyricsButton.setOnClickListener(new Toggle(this));
+            LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            buttonParams.topMargin = dp(20);
+            col.addView(lyricsButton, buttonParams);
 
             setContentView(root);
             built = true;
@@ -283,6 +349,8 @@ public final class NowPlayingActivity extends Activity implements NowPlaying.Obs
         show(artist, s.artist);
         show(album, s.album);
 
+        renderLyrics(s);
+
         boolean timed = s.durationMs > 0 && s.positionMs >= 0;
         line.setFraction(timed ? (float) s.positionMs / (float) s.durationMs : 0f);
         if (timed) {
@@ -305,6 +373,76 @@ public final class NowPlayingActivity extends Activity implements NowPlaying.Obs
         if (path == null ? shownArt != null : !path.equals(shownArt)) {
             shownArt = path;
             showArt(path);
+        }
+    }
+
+    /** The lyrics button, and behind it the lyrics: timed lines follow the track, plain text is scrolled by hand. */
+    private void renderLyrics(NowPlaying.Snapshot s) {
+        Lyrics.Result r = s.title == null || s.artist == null ? null : Lyrics.of(s.title, s.artist);
+        if (r != shownLyrics) {
+            shownLyrics = r;
+            lyricLine = -2;
+            lyricsRows.removeAllViews();
+            lyricsScroll.scrollTo(0, 0);
+            if (r != null && r.synced != null) {
+                // Room above and below, so the first and the last line can stand in the middle.
+                lyricsRows.setPadding(0, dp(110), 0, dp(110));
+                for (int i = 0; i < r.synced.length; i++) {
+                    TextView row = text(21, LYRIC_DIM, "sans-serif-medium", 4);
+                    row.setText(r.synced[i].text);
+                    row.setPadding(0, dp(7), 0, dp(7));
+                    lyricsRows.addView(row, row(0));
+                }
+            } else if (r != null) {
+                lyricsRows.setPadding(0, dp(8), 0, dp(40));
+                TextView all = new TextView(this);
+                all.setTextSize(19);
+                all.setTextColor(0xD9FFFFFF);
+                all.setLineSpacing(dp(7), 1f);
+                all.setText(r.plain);
+                lyricsRows.addView(all, row(0));
+            }
+        }
+        boolean open = r != null && wantLyrics;
+        if (open != lyricsOpen) {
+            lyricsOpen = open;
+            lyricLine = -2;
+            info.setVisibility(open ? View.GONE : View.VISIBLE);
+            lyricsHeader.setVisibility(open ? View.VISIBLE : View.GONE);
+            lyricsScroll.setVisibility(open ? View.VISIBLE : View.GONE);
+        }
+        lyricsButton.setVisibility(r != null ? View.VISIBLE : View.INVISIBLE);
+        lyricsButton.setText(open ? "\uAC00\uC0AC \uB2EB\uAE30" : "\uAC00\uC0AC");
+        if (!open) {
+            return;
+        }
+        lyricsHeader.setText(s.title + "  \u00B7  " + s.artist);
+        if (r.synced == null || s.positionMs < 0) {
+            return;
+        }
+        int now = Lrc.indexAt(r.synced, s.positionMs + LYRIC_LEAD_MS);
+        if (now == lyricLine) {
+            return;
+        }
+        if (lyricsScroll.getHeight() == 0 || lyricsRows.getChildCount() != r.synced.length
+                || (now >= 0 && lyricsRows.getChildAt(now).getHeight() == 0)) {
+            return; // not laid out yet: the next tick
+        }
+        if (lyricLine >= 0 && lyricLine < lyricsRows.getChildCount()) {
+            ((TextView) lyricsRows.getChildAt(lyricLine)).setTextColor(LYRIC_DIM);
+        }
+        boolean jump = lyricLine == -2; // just opened, or a new track: no long scroll
+        lyricLine = now;
+        int y = 0;
+        if (now >= 0) {
+            TextView row = (TextView) lyricsRows.getChildAt(now);
+            row.setTextColor(WHITE);
+            y = row.getTop() - (lyricsScroll.getHeight() - row.getHeight()) / 2;
+        }
+        if (jump) {
+            lyricsScroll.scrollTo(0, y);
+        } else {
+            lyricsScroll.smoothScrollTo(0, y);
         }
     }
 

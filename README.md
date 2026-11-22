@@ -101,6 +101,29 @@ While the speaker's assistant listens and answers ("아리야"), AirPlay plays a
   hold; a sentence spoken through the diag command (`diag.sh tts`) ducked for its length and released 0.8 s after
   `SpeechFinished`. Not checked: a spoken "아리야" (the wake-word path is covered by the offline checks only).
 
+## Lyrics (versionCode 11)
+A "가사" button appears on the now-playing screen when lyrics were found for the track; it swaps the track's text
+for the lyrics ("가사 닫기" goes back). The choice stays across tracks.
+- Source: AirPlay carries no lyrics (the sender's now-playing info has title, artist, album, length, artwork only),
+  and Apple Music's own are not available to a receiver. `Lyrics` asks LRCLIB (`https://lrclib.net`, a free public
+  database, no key) once per track: `/api/get` with title, artist, album and length, then `/api/search` (also with
+  the title stripped of "(…)" and " - …"). **The title, artist, album and length of each track played go to that
+  service.** Results are kept in memory for the last 30 tracks.
+- Timed lyrics (`Lrc`, the LRC format) are used only from an entry whose length is within 3 s of the track's; the
+  line being sung is white and kept in the middle, 0.3 s early. Otherwise plain text, scrolled by hand.
+  The time comes from `NowPlaying` (the sender's last position report carried on), not from the audio clock.
+- `app/test.sh` covers the LRC parser.
+- Checked on the device (2026-11-22, one Korean track): 62 timed lines found, the button appeared, a tap opened
+  the lyrics, and the highlighted lines at 1:02 and 1:16 match the LRC times (1:00.51 and 1:05.90, next 1:16.99).
+  A track that LRCLIB does not have ("HAPPY TOGETHER", 228 s) shows no button. Not checked: a track with plain
+  lyrics only, how well the timing holds after a seek, the timing by ear (the screenshots only show the right line).
+- Known flaw: on a track change the hub delivers the new title before the new length, so one lookup goes out with
+  the previous track's length before the right one. Its result is discarded (the key no longer matches); it costs
+  one extra request per track.
+- Build note: d8 8.2 crashes on javac 21's `MethodParameters` for synthetic methods. A private nested class needs
+  an explicit constructor (else `Outer$1`), and a `Comparator<T>` must be `Comparator<Object>` (else a bridge method).
+  `app/build.sh` fails early on the first case.
+
 ## Ports
 | port | protocol | who | needs |
 |---|---|---|---|

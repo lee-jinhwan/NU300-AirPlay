@@ -26,6 +26,8 @@ if grep -rnE --include='*.java' 'new[[:space:]]+[A-Za-z_.<>]+\([^;{]*\)[[:space:
 javac -nowarn -Xlint:-options -source 8 -target 8 -encoding UTF-8 -bootclasspath "$ANDROID_JAR" -d "$OUT/classes" \
   $(find "$HERE/java" -name '*.java')
 test -f "$OUT/classes/net/root2/airplay/Engine.class"
+# javac makes Outer$1 for a private nested class without an explicit constructor; d8 8.2 crashes on it.
+if ls "$OUT/classes/net/root2/airplay/" | grep -E '\$[0-9]+\.class$'; then echo "LINT: give the private nested class an explicit constructor"; exit 1; fi
 "$BT/d8" --release --min-api 24 --lib "$ANDROID_JAR" --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
 test ! -f "$OUT/dex/classes2.dex"
 
