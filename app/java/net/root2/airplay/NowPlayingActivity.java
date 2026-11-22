@@ -1,35 +1,55 @@
 package net.root2.airplay;
 
 import android.app.Activity;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 import java.lang.ref.WeakReference;
 
+/**
+ * The now-playing screen, in the manner of Apple's: the artwork, blurred, fills the background;
+ * on it the artwork with rounded corners, the track in white of three strengths, and a thin
+ * progress line with the elapsed and the remaining time. Paused, the artwork shrinks a little.
+ * The panel is 1280x800 at 240 dpi (853x533 dp), landscape.
+ */
 public final class NowPlayingActivity extends Activity implements NowPlaying.Observer {
+    private static final int WHITE = 0xFFFFFFFF;
+    private static final int WHITE_70 = 0xB3FFFFFF;
+    private static final int WHITE_45 = 0x73FFFFFF;
+    private static final float PAUSED_SCALE = 0.88f;
+
+    private ImageView background;
+    private FrameLayout tile;
     private ImageView art;
     private TextView placeholder;
     private TextView title;
     private TextView artist;
     private TextView album;
-    private ProgressBar bar;
-    private TextView time;
-    private TextView footer;
+    private Line line;
+    private TextView elapsed;
+    private TextView remaining;
     private Handler handler;
     private Refresh refresh;
     private String shownArt;
+    private boolean shownPlaying = true;
     private boolean built;
 
     private static final class Refresh implements Runnable {
@@ -42,10 +62,53 @@ public final class NowPlayingActivity extends Activity implements NowPlaying.Obs
                 a.render();
                 // render() finishes the activity when the session ended: stop ticking then.
                 if (!a.isFinishing()) {
-                    a.handler.postDelayed(this, 1000);
+                    a.handler.postDelayed(this, 500);
                 }
             } catch (Throwable t) {
                 // a rendering error must not crash the app
+            }
+        }
+    }
+
+    /** Rounded corners for the artwork (and the shape of its shadow). */
+    private static final class Rounded extends ViewOutlineProvider {
+        private final float radius;
+        Rounded(float radius) { this.radius = radius; }
+        public void getOutline(View view, Outline outline) {
+            outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
+        }
+    }
+
+    /** The progress line: a thin rounded track, filled up to the position. */
+    private static final class Line extends View {
+        private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private float fraction;
+
+        Line(Context context) {
+            super(context);
+            track.setColor(0x40FFFFFF);
+            fill.setColor(0xE6FFFFFF);
+        }
+
+        void setFraction(float value) {
+            float f = value < 0f ? 0f : (value > 1f ? 1f : value);
+            if (f != fraction) {
+                fraction = f;
+                invalidate();
+            }
+        }
+
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            float r = h / 2f;
+            rect.set(0, 0, w, h);
+            canvas.drawRoundRect(rect, r, r, track);
+            if (fraction > 0f) {
+                rect.set(0, 0, Math.max(h, w * fraction), h);
+                canvas.drawRoundRect(rect, r, r, fill);
             }
         }
     }
@@ -54,13 +117,26 @@ public final class NowPlayingActivity extends Activity implements NowPlaying.Obs
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
     }
 
-    private TextView text(float sp, int color) {
+    private TextView text(float sp, int color, String family, int lines) {
         TextView tv = new TextView(this);
         tv.setTextSize(sp);
         tv.setTextColor(color);
-        tv.setSingleLine(true);
+        tv.setTypeface(Typeface.create(family, Typeface.NORMAL));
+        tv.setMaxLines(lines);
         tv.setEllipsize(TextUtils.TruncateAt.END);
+        tv.setIncludeFontPadding(false);
         return tv;
+    }
+
+    private static LinearLayout.LayoutParams row(int topMargin) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.topMargin = topMargin;
+        return p;
+    }
+
+    private static FrameLayout.LayoutParams fill() {
+        return new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
     }
 
     protected void onCreate(Bundle b) {
@@ -70,63 +146,79 @@ public final class NowPlayingActivity extends Activity implements NowPlaying.Obs
             handler = new Handler(Looper.getMainLooper());
             refresh = new Refresh(this);
 
-            LinearLayout root = new LinearLayout(this);
-            root.setOrientation(LinearLayout.HORIZONTAL);
-            root.setBackgroundColor(0xFF101014);
-            root.setGravity(Gravity.CENTER_VERTICAL);
-            root.setPadding(dp(40), dp(40), dp(40), dp(40));
+            FrameLayout root = new FrameLayout(this);
+            root.setBackgroundColor(0xFF16161A);
 
-            FrameLayout tile = new FrameLayout(this);
-            tile.setBackgroundColor(0xFF23232B);
-            root.addView(tile, new LinearLayout.LayoutParams(dp(420), dp(420)));
+            // The artwork, blurred, behind everything; a scrim keeps the text readable on any cover.
+            background = new ImageView(this);
+            background.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            root.addView(background, fill());
+            View scrim = new View(this);
+            scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[] {0x73000000, 0xA6000000}));
+            root.addView(scrim, fill());
+
+            LinearLayout content = new LinearLayout(this);
+            content.setOrientation(LinearLayout.HORIZONTAL);
+            content.setGravity(Gravity.CENTER_VERTICAL);
+            content.setPadding(dp(64), 0, dp(64), 0);
+            root.addView(content, fill());
+
+            tile = new FrameLayout(this);
+            GradientDrawable empty = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                    new int[] {0xFF3A3A44, 0xFF24242B});
+            tile.setBackground(empty);
+            tile.setOutlineProvider(new Rounded(dp(14)));
+            tile.setClipToOutline(true);
+            tile.setElevation(dp(24));
+            content.addView(tile, new LinearLayout.LayoutParams(dp(372), dp(372)));
 
             placeholder = new TextView(this);
-            placeholder.setText("\u266A");
-            placeholder.setTextSize(160);
-            placeholder.setTextColor(0xFF55555F);
+            placeholder.setText("\u266B");
+            placeholder.setTextSize(120);
+            placeholder.setTextColor(0x59FFFFFF);
             placeholder.setGravity(Gravity.CENTER);
-            tile.addView(placeholder, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            tile.addView(placeholder, fill());
 
             art = new ImageView(this);
             art.setScaleType(ImageView.ScaleType.CENTER_CROP);
             art.setVisibility(View.GONE);
-            tile.addView(art, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            tile.addView(art, fill());
 
             LinearLayout col = new LinearLayout(this);
             col.setOrientation(LinearLayout.VERTICAL);
             col.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams colParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-            colParams.leftMargin = dp(40);
-            root.addView(col, colParams);
+            colParams.leftMargin = dp(56);
+            content.addView(col, colParams);
 
-            title = text(44, 0xFFFFFFFF);
-            title.setTypeface(Typeface.DEFAULT_BOLD);
-            col.addView(title, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            TextView label = text(12, WHITE_45, "sans-serif-medium", 1);
+            label.setText("AIRPLAY");
+            label.setLetterSpacing(0.18f);
+            col.addView(label, row(0));
 
-            artist = text(30, 0xFFD0D0D8);
-            LinearLayout.LayoutParams artistParams = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            artistParams.topMargin = dp(12);
-            col.addView(artist, artistParams);
+            title = text(31, WHITE, "sans-serif-medium", 2);
+            col.addView(title, row(dp(14)));
 
-            album = text(24, 0xFF9090A0);
-            LinearLayout.LayoutParams albumParams = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            albumParams.topMargin = dp(6);
-            col.addView(album, albumParams);
+            artist = text(22, WHITE_70, "sans-serif", 1);
+            col.addView(artist, row(dp(8)));
 
-            bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-            LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            barParams.topMargin = dp(36);
-            col.addView(bar, barParams);
+            album = text(16, WHITE_45, "sans-serif", 1);
+            col.addView(album, row(dp(6)));
 
-            time = text(22, 0xFFB0B0BC);
-            LinearLayout.LayoutParams timeParams = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            timeParams.topMargin = dp(10);
-            col.addView(time, timeParams);
+            line = new Line(this);
+            LinearLayout.LayoutParams lineParams = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(5));
+            lineParams.topMargin = dp(34);
+            col.addView(line, lineParams);
 
-            footer = text(20, 0xFF707080);
-            LinearLayout.LayoutParams footerParams = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            footerParams.topMargin = dp(28);
-            col.addView(footer, footerParams);
+            FrameLayout times = new FrameLayout(this);
+            elapsed = text(13, WHITE_45, "sans-serif-medium", 1);
+            remaining = text(13, WHITE_45, "sans-serif-medium", 1);
+            times.addView(elapsed, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.START));
+            times.addView(remaining, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.END));
+            col.addView(times, row(dp(9)));
 
             setContentView(root);
             built = true;
@@ -168,7 +260,16 @@ public final class NowPlayingActivity extends Activity implements NowPlaying.Obs
                 h.post(refresh);
             }
         } catch (Throwable t) {
-            // called on a network thread: never let an error reach the receiver
+            // called on one of Shairport's threads: never let an error reach the receiver
+        }
+    }
+
+    private static void show(TextView view, String value) {
+        if (value == null || value.length() == 0) {
+            view.setVisibility(View.GONE);
+        } else {
+            view.setText(value);
+            view.setVisibility(View.VISIBLE);
         }
     }
 
@@ -178,19 +279,28 @@ public final class NowPlayingActivity extends Activity implements NowPlaying.Obs
             finish();
             return;
         }
-        int positionSec = s.positionMs < 0 ? -1 : (int) (s.positionMs / 1000L);
-        int durationSec = s.durationMs <= 0 ? 0 : (int) (s.durationMs / 1000L);
         title.setText(s.title != null ? s.title : "AirPlay");
-        artist.setText(s.artist != null ? s.artist : "");
-        album.setText(s.album != null ? s.album : "");
-        bar.setMax(durationSec > 0 ? durationSec : 1);
-        bar.setProgress(durationSec > 0 && positionSec > 0 ? positionSec : 0);
-        if (positionSec < 0) {
-            time.setText(durationSec > 0 ? clock(durationSec) : "");
+        show(artist, s.artist);
+        show(album, s.album);
+
+        boolean timed = s.durationMs > 0 && s.positionMs >= 0;
+        line.setFraction(timed ? (float) s.positionMs / (float) s.durationMs : 0f);
+        if (timed) {
+            int position = (int) (s.positionMs / 1000L);
+            int duration = (int) (s.durationMs / 1000L);
+            elapsed.setText(clock(position));
+            remaining.setText("-" + clock(duration - position));
         } else {
-            time.setText(durationSec > 0 ? clock(positionSec) + " / " + clock(durationSec) : clock(positionSec));
+            elapsed.setText(s.positionMs >= 0 ? clock((int) (s.positionMs / 1000L)) : "");
+            remaining.setText("");
         }
-        footer.setText((s.airplay2 ? "AirPlay 2" : "AirPlay") + (s.playing ? "" : " \u00B7 \uC77C\uC2DC\uC815\uC9C0"));
+
+        if (s.playing != shownPlaying) { // paused: the artwork steps back, as on Apple's screen
+            shownPlaying = s.playing;
+            float scale = s.playing ? 1f : PAUSED_SCALE;
+            tile.animate().scaleX(scale).scaleY(scale).setDuration(350).start();
+        }
+
         String path = s.artworkPath;
         if (path == null ? shownArt != null : !path.equals(shownArt)) {
             shownArt = path;
@@ -208,6 +318,7 @@ public final class NowPlayingActivity extends Activity implements NowPlaying.Obs
     /** uri: Shairport's cover art file, a file:// URI, or null. */
     private void showArt(String uri) {
         Bitmap bmp = null;
+        Bitmap blurred = null;
         if (uri != null) {
             try {
                 String file = uri.startsWith("file://") ? uri.substring(7) : uri;
@@ -221,19 +332,74 @@ public final class NowPlayingActivity extends Activity implements NowPlaying.Obs
                 BitmapFactory.Options opts = new BitmapFactory.Options();
                 opts.inSampleSize = sample;
                 bmp = BitmapFactory.decodeFile(file, opts);
+                if (bmp != null) {
+                    blurred = blur(bmp);
+                }
             } catch (Throwable t) {
                 // undecodable or too large: show the placeholder
                 bmp = null;
+                blurred = null;
             }
         }
         if (bmp != null) {
+            art.setAlpha(0f);
             art.setImageBitmap(bmp);
             art.setVisibility(View.VISIBLE);
-            placeholder.setVisibility(View.GONE);
+            art.animate().alpha(1f).setDuration(400).start();
+            background.setAlpha(0f);
+            background.setImageBitmap(blurred);
+            background.animate().alpha(1f).setDuration(600).start();
         } else {
             art.setImageDrawable(null);
             art.setVisibility(View.GONE);
-            placeholder.setVisibility(View.VISIBLE);
+            background.setImageDrawable(null);
+        }
+    }
+
+    /**
+     * The artwork as a soft wash of its colours: 32x32 pixels, box-blurred three times (close to a
+     * Gaussian), which the background view scales up with filtering.
+     */
+    private static Bitmap blur(Bitmap source) {
+        final int n = 32;
+        final int radius = 3;
+        Bitmap small = Bitmap.createScaledBitmap(source, n, n, true);
+        int[] a = new int[n * n];
+        int[] b = new int[n * n];
+        small.getPixels(a, 0, n, 0, 0, n, n);
+        for (int pass = 0; pass < 3; pass++) {
+            box(a, b, n, radius, true);
+            box(b, a, n, radius, false);
+        }
+        Bitmap out = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888);
+        out.setPixels(a, 0, n, 0, 0, n, n);
+        return out;
+    }
+
+    /** One box-blur pass along rows (horizontal) or columns, edges clamped. */
+    private static void box(int[] in, int[] out, int n, int radius, boolean horizontal) {
+        int window = 2 * radius + 1;
+        for (int line = 0; line < n; line++) {
+            for (int i = 0; i < n; i++) {
+                int r = 0;
+                int g = 0;
+                int bl = 0;
+                for (int k = -radius; k <= radius; k++) {
+                    int j = i + k;
+                    if (j < 0) { j = 0; }
+                    if (j >= n) { j = n - 1; }
+                    int p = horizontal ? in[line * n + j] : in[j * n + line];
+                    r += (p >> 16) & 0xFF;
+                    g += (p >> 8) & 0xFF;
+                    bl += p & 0xFF;
+                }
+                int value = 0xFF000000 | ((r / window) << 16) | ((g / window) << 8) | (bl / window);
+                if (horizontal) {
+                    out[line * n + i] = value;
+                } else {
+                    out[i * n + line] = value;
+                }
+            }
         }
     }
 }

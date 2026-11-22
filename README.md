@@ -50,6 +50,12 @@ to the sender only after it has been still for 0.4 s and the sender has been qui
 sender's reports are held and only the last one is applied (Shairport notifies the sender in 0.09 steps).
 Sender to speaker was seen working on the device with version 5 (08:45). Version 6 is not confirmed with a sender yet.
 
+## Now-playing screen (versionCode 7)
+`NowPlayingActivity`, in the manner of Apple's: the artwork blurred as the background (32x32, three box-blur
+passes, scaled up) under a dark scrim; the artwork with rounded corners and a shadow; title (up to two lines),
+artist and album in white of three strengths; a thin rounded progress line with the elapsed and the remaining
+time. Paused, the artwork shrinks to 88 %. Seen on the device while playing; the paused state and a track without artwork were not.
+
 ## Ports
 | port | protocol | who | needs |
 |---|---|---|---|
