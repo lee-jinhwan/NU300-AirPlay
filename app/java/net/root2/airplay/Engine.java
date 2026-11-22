@@ -162,6 +162,8 @@ public final class Engine {
     private static long framesWritten;
     private static boolean trackStarted;
     private static final AudioTimestamp TIMESTAMP = new AudioTimestamp();
+    /** Ducking: this receiver's own gain, 1 = as the sender sends it. Kept across tracks (a flush opens a new one). */
+    private static float gain = 1f;   // under AUDIO
     private static int lightsTick;    // the player thread's
     private static long lightsDelay;  // frames written but not heard, refreshed every 16 writes
 
@@ -182,6 +184,7 @@ public final class Engine {
                 Log.w(TAG, "audio: AudioTrack not initialised");
                 return -1;
             }
+            t.setVolume(gain);
             track = t;
             trackRate = rate;
             frameBytes = channels * 2;
@@ -239,6 +242,16 @@ public final class Engine {
             }
             long delay = framesWritten - heard;
             return delay < 0 ? 0 : delay;
+        }
+    }
+
+    /** From Ducking: the gain of what this receiver plays (0..1). The music stream's volume is not touched. */
+    static void setGain(float value) {
+        synchronized (AUDIO) {
+            gain = value;
+            if (track != null) {
+                track.setVolume(value);
+            }
         }
     }
 

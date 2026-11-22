@@ -86,6 +86,21 @@ previous one is taken; otherwise the position runs on while playing and stands s
 On the device: 80 s after a report of 162.6 s the screen showed 4:01 (expected 4:02). Not compared with the
 sender's own display.
 
+## Ducking for the voice assistant (versionCode 10)
+While the speaker's assistant listens and answers ("아리야"), AirPlay plays at 5 % and then returns.
+- Receiver side, `Ducking`: the broadcast `net.root2.airplay.DUCK` (`on`, `level`, `hold_ms`; sender must hold
+  `android.permission.DUMP`: system uid or adb shell) ramps this app's own AudioTrack gain (250 ms down, 800 ms up).
+  `STREAM_MUSIC` is not touched, so the answer plays at the normal volume and the sender's slider does not move.
+  Without an `off` the music returns after `hold_ms`.
+- Sender side: the patched speaker app `com.skt.aidev.nuguspk_300` 2130410, class `net.root2.nudiag.Duck`
+  (`nu300-ota-build/spk-diag`). Signals: wake word (`Diag.onWake`) / `ASR.Recognize`
+  -> duck; `ASR.NotifyResult`; `TTS.SpeechStarted`; released 0.8 s after `TTS.SpeechFinished`/`SpeechStopped`,
+  `ASR.ListenTimeout`, or a per-state deadline. 20 offline checks in its `run-harness.sh`.
+- Test from adb: `am broadcast -a net.root2.airplay.DUCK -p net.root2.airplay --ez on true --ef level 0.05 --el hold_ms 5000`.
+- Checked on the device (2026-11-22): the adb broadcast took the track from 0 to -26 dB (5 %) and back after the
+  hold; a sentence spoken through the diag command (`diag.sh tts`) ducked for its length and released 0.8 s after
+  `SpeechFinished`. Not checked: a spoken "아리야" (the wake-word path is covered by the offline checks only).
+
 ## Ports
 | port | protocol | who | needs |
 |---|---|---|---|
