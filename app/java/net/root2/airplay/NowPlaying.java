@@ -32,6 +32,8 @@ public final class NowPlaying {
     private long durationMs = -1;
     private long positionMs = -1;
     private long positionAtMs;
+    /** The position as the sender reported it last; the hub repeats it on every change. */
+    private long reportedMs = -1;
     private Observer observer;
 
     public static long nowMs() {
@@ -52,12 +54,16 @@ public final class NowPlaying {
         synchronized (this) {
             long now = nowMs();
             boolean wasActive = this.state >= PAUSED;
-            // The sender reports the position now and then; in between it runs on while playing.
-            if (positionMs >= 0) {
+            // The sender reports the position now and then (a new track, a seek, a pause), and the
+            // hub passes that same report again on every other change (volume, artwork, state),
+            // by then out of date. So only a report that differs is news; otherwise the position
+            // runs on from where it is while playing, and stands still while paused.
+            if (positionMs >= 0 && positionMs != reportedMs) {
                 this.positionMs = positionMs;
             } else if (this.positionMs >= 0 && this.state == PLAYING) {
                 this.positionMs += now - positionAtMs;
             }
+            reportedMs = positionMs;
             positionAtMs = now;
             this.state = state;
             this.airplay2 = airplay2;
@@ -68,6 +74,7 @@ public final class NowPlaying {
             this.durationMs = durationMs;
             if (state < PAUSED) {
                 this.positionMs = -1;
+                reportedMs = -1; // the next session's first report counts, even if it is the same number
             }
             started = !wasActive && state == PLAYING;
             obs = observer;

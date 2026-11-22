@@ -76,6 +76,16 @@ brightness from the sound, both changing slowly.
   noticed within 0.4 s, the LEDs left alone for 2.5 s, then faded in again. Not checked: how it looks, the
   hand-back with the real voice assistant or mood light, and the restore when playback ends.
 
+## Progress (versionCode 9)
+The sender reports the track position only now and then (a new track, a seek, a pause). Shairport's metadata hub
+calls `Engine.nowPlaying` on every change (volume, artwork, state) and passes that same report each time, by then
+out of date. Up to version 8 `NowPlaying.update` took every call as a fresh report, so each volume step or artwork
+update threw the progress line back to the old position. Since version 9 only a report that differs from the
+previous one is taken; otherwise the position runs on while playing and stands still while paused.
+`app/test.sh` covers it (`app/test/NowPlayingTest.java`: fails on the old code, passes on the new).
+On the device: 80 s after a report of 162.6 s the screen showed 4:01 (expected 4:02). Not compared with the
+sender's own display.
+
 ## Ports
 | port | protocol | who | needs |
 |---|---|---|---|

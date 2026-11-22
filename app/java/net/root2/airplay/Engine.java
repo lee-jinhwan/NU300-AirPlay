@@ -139,6 +139,9 @@ public final class Engine {
             boolean started = App.NOW_PLAYING.update(text(title), text(artist), text(album), text(artwork),
                     state, durationMs, positionMs, airplay2);
             Lights.state(state >= NowPlaying.PAUSED, state == NowPlaying.PLAYING, text(artwork));
+            // One line per hub change: what the sender's last report says and what the screen shows.
+            Log.i(TAG, "now playing: state " + state + ", reported " + positionMs + " ms, shown "
+                    + App.NOW_PLAYING.snapshot(NowPlaying.nowMs()).positionMs + " of " + durationMs + " ms");
             Context context = App.context;
             if (started && context != null) {
                 Intent i = new Intent(context, NowPlayingActivity.class);
