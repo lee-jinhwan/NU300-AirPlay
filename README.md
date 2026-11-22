@@ -18,6 +18,13 @@ Engine build, patches 0001–0010 and the NQPTP patches come from
 - Patch `0012`: a connection whose first bytes are not RTSP gets `400` and is closed. Upstream keeps it open; the
   preinstalled app `com.skt.prod.together` probes the AirPlay port from localhost every 3 seconds and never closes,
   which piled up one thread and one socket per probe (258 after 13 minutes, limit 1024 files).
+- Patch `0013`: a second sender taking over no longer hangs the receiver. `get_play_lock` holds
+  `principal_conn_lock` while it cancels and joins the first connection's thread; with the Bionic cancel shim (0002)
+  that thread's `read()` only returns `EINTR`, it took that for a read error, left its loop and called
+  `release_play_lock()`, which waits for the lock its joiner holds. Both threads hung with `conns_lock` taken, and
+  every later connection got no answer until the app was restarted. `read()` returning `EINTR` now checks for the
+  cancellation, and `release_play_lock()` does so while it waits. Test: `tools/preempt_test.py <host> 7000 3`
+  (two imitated classic senders; fails on versionCode 12, passes on 13).
 - FFmpeg also builds the `pcm_s16be` decoder: senders that announce L16 (pyatv, Home Assistant) need it.
 - The app is plain Java built with javac/d8/aapt2 (`app/build.sh`), platform-signed, no Gradle or Kotlin.
 - No `su`: the app never starts NQPTP. It reads `/dev/shm/nqptp`, which the firmware service creates.

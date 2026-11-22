@@ -1,0 +1,51 @@
+From: Jinhwan Lee <30802282+lee-jinhwan@users.noreply.github.com>
+Subject: [PATCH] rtsp: a pre-empted connection ends through its cleanup handlers
+
+A second sender taking over (get_play_lock) holds principal_conn_lock while it cancels and joins
+the first connection's thread. With real cancellation that thread dies inside read(). With the
+Bionic shim (0002) read() only returns EINTR, the thread takes it for a read error, leaves its
+loop and calls release_play_lock(), which waits for the lock its joiner holds: both threads hang,
+conns_lock stays taken, and no later connection is served until the process is restarted.
+read() returning EINTR now checks for the cancellation, and release_play_lock() does so while
+it waits for the lock.
+
+Upstream: not submitted (the shim is Android only)
+---
+--- a/rtsp.c	2026-11-22 14:27:53
++++ b/rtsp.c	2026-11-22 14:27:54
+@@ -321,8 +321,13 @@
+ }
+ 
+ void release_play_lock(rtsp_conn_info *conn) {
+-  // no need thread cancellation points in here
+-  pthread_rwlock_wrlock(&principal_conn_lock);
++  // A connection that pre-empts this one holds principal_conn_lock while it cancels and joins this
++  // thread (get_play_lock -> terminate_conn). Waiting for the lock here would then never end:
++  // check for the cancellation while waiting, and leave through the cleanup handlers instead.
++  while (pthread_rwlock_trywrlock(&principal_conn_lock) != 0) {
++    pthread_testcancel();
++    usleep(2000);
++  }
+   if ((principal_conn == conn) || (conn == NULL)) { // if we have the player
+     if (principal_conn != NULL) {
+ #ifdef CONFIG_AIRPLAY_2
+@@ -494,6 +499,10 @@
+     size_t plain_len = 0;
+     do {
+       response = read(fd, in, sizeof(in));
++      // Bionic has no pthread_cancel: the cancel shim's signal only makes read() return EINTR.
++      // Act on it here, as a cancelled read() would, instead of treating it as a read error.
++      if ((response < 0) && (errno == EINTR))
++        pthread_testcancel();
+       if (response > 0) {
+         buf_add(&ctx->encrypted_read_buffer, in, response);
+         ssize_t consumed = pair_decrypt(&plain, &plain_len, ctx->encrypted_read_buffer.data,
+@@ -575,6 +584,8 @@
+     result = read(conn->fd, buf, count);
+     // In AP1, the RTSP connection is closed in this way, so it's not unexpected
+ #endif
++    if ((result < 0) && (errno == EINTR))
++      pthread_testcancel(); // see read_encrypted
+     if ((result <= 0) && (errno != 0)) {
+       char errorstring[1024];
+       strerror_r(errno, (char *)errorstring, sizeof(errorstring));
