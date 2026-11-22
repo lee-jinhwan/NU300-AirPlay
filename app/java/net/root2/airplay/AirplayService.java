@@ -68,6 +68,7 @@ public final class AirplayService extends Service {
         }
 
         VolumeLink volumeLink = new VolumeLink(app);
+        Lights.recover(app);
         long id = deviceId();
         String name = "NUGU " + String.format(Locale.US, "%06X", id & 0xFFFFFFL);
         File coverArt = new File(getCacheDir(), "coverart");

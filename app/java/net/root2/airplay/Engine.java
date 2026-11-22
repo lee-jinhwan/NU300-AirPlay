@@ -138,6 +138,7 @@ public final class Engine {
         try {
             boolean started = App.NOW_PLAYING.update(text(title), text(artist), text(album), text(artwork),
                     state, durationMs, positionMs, airplay2);
+            Lights.state(state >= NowPlaying.PAUSED, state == NowPlaying.PLAYING, text(artwork));
             Context context = App.context;
             if (started && context != null) {
                 Intent i = new Intent(context, NowPlayingActivity.class);
@@ -158,6 +159,8 @@ public final class Engine {
     private static long framesWritten;
     private static boolean trackStarted;
     private static final AudioTimestamp TIMESTAMP = new AudioTimestamp();
+    private static int lightsTick;    // the player thread's
+    private static long lightsDelay;  // frames written but not heard, refreshed every 16 writes
 
     public static int audioOpen(int rate, int channels, int bufferFrames) {
         synchronized (AUDIO) {
@@ -198,6 +201,12 @@ public final class Engine {
                 t.play();
                 trackStarted = true;
             }
+        }
+        if (Lights.wantsAudio()) { // before the write blocks: the level is queued until it is heard
+            if ((lightsTick++ & 15) == 0) {
+                lightsDelay = audioDelay();
+            }
+            Lights.audio(buffer, bytes, trackRate, frameBytes, lightsDelay);
         }
         int written = t.write(buffer, bytes, AudioTrack.WRITE_BLOCKING);
         if (written > 0) {

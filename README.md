@@ -56,6 +56,26 @@ passes, scaled up) under a dark scrim; the artwork with rounded corners and a sh
 artist and album in white of three strengths; a thin rounded progress line with the elapsed and the remaining
 time. Paused, the artwork shrinks to 88 %. Seen on the device while playing; the paused state and a track without artwork were not.
 
+## Lights (versionCode 8)
+`Lights`: while AirPlay plays, the speaker's seven RGB LEDs take their colours from the artwork and their
+brightness from the sound, both changing slowly.
+- Hardware: IS31FL3236 on i2c `3-003c`. One write of 21 values (`r g b` for LED 1..7, 0..255) to
+  `/sys/bus/i2c/devices/3-003c/brset` sets them all (world-writable; the kernel driver is
+  `drivers/leds/leds-is31fl32xx.c`); `/sys/class/leds/{red,green,blue}0N/brightness` read them back.
+  The app writes that file itself: the device module's `mood_light` commands only know named colours and blinks.
+- Colours: the artwork's three strongest hues (12 hue bins weighted by saturation x value, saturation at least 0.7),
+  warm white for a cover with hardly any colour or none. They turn around the LEDs once in 14 s.
+- Brightness: `Engine.audioWrite` hands every buffer to `Lights.audio` with the time it will be heard
+  (AudioTrack's delay), so the light follows what is heard. Level = mostly below 160 Hz, normalised to a slow peak,
+  quick up and slow down, gamma 2, at most 220 of 255. No sound: 35 %; paused: 20 %.
+- The LEDs' values at the start are put back at the end (and after an unclean stop, from `files/lights.restore`).
+  When LED 1 or 4 no longer holds what the app wrote, the speaker is using them (voice assistant, mood light):
+  the app waits until they have been still for 2.4 s and fades in again from there.
+- Checked on the device (2026-11-22): the LED values move with the music (48..132 on red within 3 s) and the
+  palette changes with the track. Hand-back, with a write of all zeros from adb standing in for the speaker:
+  noticed within 0.4 s, the LEDs left alone for 2.5 s, then faded in again. Not checked: how it looks, the
+  hand-back with the real voice assistant or mood light, and the restore when playback ends.
+
 ## Ports
 | port | protocol | who | needs |
 |---|---|---|---|
