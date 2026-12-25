@@ -6,9 +6,8 @@ AirPlay 2 (multi-room) and classic AirPlay for the NU300 (Android 7.0, API 24, a
 AirPlay 2 needs, runs as a root service in the firmware because it binds UDP 319 and 320.
 
 Engine build, patches 0001–0010 and the NQPTP patches come from
-[hkfuertes/shairport-android](https://github.com/hkfuertes/shairport-android) 0.3.1 (`ff809e2`, reference copy in
-`shairport-android`). Replaces the pure-Java AirPlay 1 receiver in `../nu300-airplay`
-(same package name, versionCode 1).
+[hkfuertes/shairport-android](https://github.com/hkfuertes/shairport-android) 0.3.1 (`ff809e2`).
+Replaces an earlier pure-Java AirPlay 1 receiver (same package name, versionCode 1), which is not in this repository.
 
 ## What differs from shairport-android
 - API 24 instead of 25+, armeabi-v7a only (`native/build-deps.sh`, `native/build-engine.sh`).
@@ -33,16 +32,23 @@ Engine build, patches 0001–0010 and the NQPTP patches come from
 ## Layout
 - `Dockerfile`, `native/`: the engine (`libshairport_sync.so`) and NQPTP (`libnqptp.so`, an executable).
 - `app/`: `AirplayService` (starts the engine in the app process), `Engine` (JNI: mDNS through `NsdManager`,
-  now playing, AudioTrack), `NowPlaying` + `NowPlayingActivity` (the screen), `BootReceiver`.
-- Firmware side: `nu300-firmware/working/airplay2/` (`sysroot/etc/init/nqptp.rc`,
-  `sysroot/bin/nqptp`).
+  now playing, AudioTrack), `NowPlaying` + `NowPlayingActivity` (the screen), `VolumeLink`, `Ducking`, `Lights`,
+  `Lyrics` + `Lrc`, `BootReceiver`; `app/test/` and `app/test.sh`: tests that need no device.
+- `firmware/`: what the firmware adds for AirPlay 2: `nqptp.rc` (the init service), `label-system-file.bin` (SELinux
+  label) and `debugfs.cmd`, which writes both files into a system image (run from the repository root:
+  `debugfs -w -f firmware/debugfs.cmd system.img`). Building and signing the OTA package is not part of this repository.
+- `tools/preempt_test.py`: a second sender takes over, against a real speaker.
+- `build/`, `app/out/`: build output, not in git.
+
 
 ## Build
 ```sh
 # engine, on the NAS docker daemon (about 6 min the first time)
 unset HTTPS_PROXY HTTP_PROXY https_proxy http_proxy ALL_PROXY all_proxy NODE_USE_ENV_PROXY
 docker buildx build --platform linux/amd64 --target jnilibs --output type=local,dest=build/jniLibs .
-# app
+# desktop tests
+./app/test.sh
+# app; signing keys from $NU300_CERT_DIR (platform.pk8, platform.x509.pem)
 ./app/build.sh <versionCode> <versionName>     # -> app/out/nu300-airplay-v<vc>-platform.apk
 ```
 
@@ -166,11 +172,13 @@ Checked on the device:
   `NUGU 123456`, `GET /info` answers 200 with the device ID `02:00:00:12:34:56`.
 - Classic AirPlay (before the firmware, app v3): a 12 s tone from pyatv played through AudioTrack,
   sync error -0.01 ms, no missing or late packets.
+- AirPlay 2 from an iPhone: buffered playback (AAC 48 kHz), volume, now-playing screen and lights
+  (recorded in `FIRMWARE-28520705-AIRPLAY2.md`, section 6).
 
 Not checked:
-- Playback from an Apple sender (iPhone, Mac, HomePod group) over AirPlay 2, and multi-room sync by ear.
+- Multi-room sync by ear with a HomePod group.
   pyatv cannot test it: it asks for NTP timing, which Shairport Sync answers with 501 (it supports PTP only).
-- The now-playing screen with AirPlay 2 metadata, volume from the sender, long sessions, Wi-Fi power save.
+- Long sessions, Wi-Fi power save.
 - Whether `AudioTrack.getTimestamp()` on this audio HAL is accurate enough for tight multi-room sync.
   If the speaker is audibly early or late against a HomePod, set `audio_backend_latency_offset_in_seconds`
   in `AirplayService.config()`.
