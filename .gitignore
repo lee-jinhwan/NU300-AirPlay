@@ -1,2 +1,16 @@
-build/
+# Build output
+/build/
+/app/out/
 *.apk
+*.idsig
+
+# Signing keys never belong here
+*.pk8
+*.pem
+*.keystore
+*.jks
+
+# macOS and Synology
+.DS_Store
+._*
+@eaDir/

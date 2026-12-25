@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build the NU300 AirPlay 2 receiver app (net.root2.airplay, versionCode 2+).
 # Usage: ./build.sh <versionCode> <versionName>
+# Signing keys: $NU300_CERT_DIR (platform.pk8, platform.x509.pem); never in this repository.
 # Needs ../build/jniLibs/armeabi-v7a/libshairport_sync.so (docker build --target jnilibs, see ../Dockerfile).
 # No versionCode/versionName in the manifest: a fixed value there overrides aapt2 --version-code.
 set -eu
@@ -16,8 +17,12 @@ ANDROID_JAR=$SDK/platforms/android-34/android.jar
 CERT=${NU300_CERT_DIR:?set it to the directory with platform.pk8 and platform.x509.pem}
 LIB=$ROOT/build/jniLibs/armeabi-v7a/libshairport_sync.so
 OUT=$HERE/out
-test -f "$LIB"
-rm -rf "$OUT" && mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/stage/lib/armeabi-v7a"
+# Check every input before touching the output; APKs built earlier are kept.
+for f in "$LIB" "$CERT/platform.pk8" "$CERT/platform.x509.pem" "$ANDROID_JAR" "$BT/apksigner" "$JAVA_HOME/bin/javac"; do
+  test -f "$f" || { echo "missing: $f" >&2; exit 1; }
+done
+rm -rf "$OUT/classes" "$OUT/dex" "$OUT/stage" "$OUT/base.apk" "$OUT/aligned.apk"
+mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/stage/lib/armeabi-v7a"
 
 # Device rules (Android 7.0 / API 24, d8 8.2): no lambdas, method references or anonymous classes.
 if grep -rnE --include='*.java' '[^-]->|::[a-zA-Z]|java\.util\.Base64' "$HERE/java"; then echo "LINT: lambda / method reference / Base64"; exit 1; fi
