@@ -29,11 +29,11 @@ if grep -rnE --include='*.java' '[^-]->|::[a-zA-Z]|java\.util\.Base64' "$HERE/ja
 if grep -rnE --include='*.java' 'new[[:space:]]+[A-Za-z_.<>]+\([^;{]*\)[[:space:]]*\{[[:space:]]*$' "$HERE/java"; then echo "LINT: anonymous class"; exit 1; fi
 
 javac -nowarn -Xlint:-options -source 8 -target 8 -encoding UTF-8 -bootclasspath "$ANDROID_JAR" -d "$OUT/classes" \
-  $(find "$HERE/java" -name '*.java')
+  $(find "$HERE/java" -name '*.java' ! -name '._*')
 test -f "$OUT/classes/net/root2/airplay/Engine.class"
 # javac makes Outer$1 for a private nested class without an explicit constructor; d8 8.2 crashes on it.
 if ls "$OUT/classes/net/root2/airplay/" | grep -E '\$[0-9]+\.class$'; then echo "LINT: give the private nested class an explicit constructor"; exit 1; fi
-"$BT/d8" --release --min-api 24 --lib "$ANDROID_JAR" --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
+"$BT/d8" --release --min-api 24 --lib "$ANDROID_JAR" --output "$OUT/dex" $(find "$OUT/classes" -name '*.class' ! -name '._*')
 test ! -f "$OUT/dex/classes2.dex"
 
 "$BT/aapt2" link -o "$OUT/base.apk" --manifest "$HERE/AndroidManifest.xml" -I "$ANDROID_JAR" \
