@@ -1,0 +1,16 @@
+# NQPTP 1.2.9 (ab8fb67): the PTP clock AirPlay 2 needs. It binds UDP 319 and 320, which only root
+# can (ports below 1024), and writes the clock to /dev/shm/nqptp, which the AirPlay app
+# (net.root2.airplay) maps read-only. Control messages come in on localhost UDP 9000.
+# This file is read when /system is mounted (the fs trigger), so "on init" would never run here:
+# post-fs-data is the trigger the stock /system/etc/init files use for mkdir (bootstat.rc).
+# seclabel: init refuses a service without a domain of its own. nu300ctrl is the vendor's domain
+# for its root services; this build boots SELinux permissive.
+on post-fs-data
+    mkdir /dev/shm 1777 root root
+
+service nqptp /system/bin/nqptp
+    class late_start
+    user root
+    group root inet
+    seclabel u:r:nu300ctrl:s0
+    setenv NQPTP_SHM_DIRECTORY /dev/shm
