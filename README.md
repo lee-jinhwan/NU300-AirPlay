@@ -48,7 +48,6 @@ NU300(Android 7.0, API 24, armeabi-v7a)을 AirPlay 2(멀티룸)와 클래식 Air
 - `tools/preempt_test.py`: 두 번째 송신 기기가 이어받는 상황을 실제 스피커에 시험한다.
 - `build/`, `app/out/`: 빌드 산출물. git에 넣지 않는다.
 
-
 ## 빌드
 필요한 것: Docker(엔진), OpenJDK 21과 Android SDK(build-tools 34.0.0, platform android-34), 플랫폼 서명 키.
 `app/build.sh`는 Homebrew 설치 경로(`/opt/homebrew`)를 쓴다.
@@ -192,7 +191,7 @@ NQPTP를 돌린다는 뜻이다.
   `GET /info`는 200과 기기 ID `02:00:00:12:34:56`를 돌려준다.
 - 클래식 AirPlay(펌웨어 설치 전, 앱 v3): pyatv로 보낸 12초 음이 AudioTrack으로 재생됐다. 동기 오차 -0.01ms, 누락되거나 늦은
   패킷 없음.
-- iPhone에서 AirPlay 2: 버퍼 재생(AAC 48kHz), 볼륨, 재생 화면, 조명 (`FIRMWARE-28520705-AIRPLAY2.md` 6절의 기록).
+- iPhone에서 AirPlay 2: 버퍼 재생(AAC 48kHz), 볼륨, 재생 화면, 조명.
 
 확인하지 않은 것:
 - HomePod 그룹과의 멀티룸 동기를 귀로 듣는 것. pyatv로는 시험할 수 없다. pyatv는 NTP 타이밍을 요구하는데 Shairport Sync는
@@ -200,3 +199,15 @@ NQPTP를 돌린다는 뜻이다.
 - 긴 재생, Wi-Fi 절전.
 - 이 오디오 HAL의 `AudioTrack.getTimestamp()`가 정밀한 멀티룸 동기에 충분히 정확한지. HomePod보다 빠르거나 늦게 들리면
   `AirplayService.config()`에 `audio_backend_latency_offset_in_seconds`를 넣는다.
+
+## 출처와 라이선스
+- [hkfuertes/shairport-android](https://github.com/hkfuertes/shairport-android) 0.3.1(`ff809e2`), Miguel Fuertes:
+  `native/patches/shairport-sync/0001`~`0010`, `native/patches/nqptp/`, `native/patches/README.md`를 가져왔고,
+  `Dockerfile`, `native/build-deps.sh`, `native/build-engine.sh`는 가져와 고쳤다. 원본 저장소에는 라이선스 표시가
+  없다(2026-12-25 확인). 이 부분의 권리는 원저작자에게 있으며, 이 저장소가 사용 허락을 대신 주지 않는다.
+- [Shairport Sync](https://github.com/mikebrady/shairport-sync)(Mike Brady 외)와
+  [NQPTP](https://github.com/mikebrady/nqptp)(GPL-2.0): 소스는 빌드할 때 내려받는다. 각자의 라이선스를 따른다.
+- FFmpeg, OpenSSL 등 엔진에 들어가는 라이브러리도 각자의 라이선스를 따른다. 버전은 `Dockerfile`에 있다.
+- 이 저장소 전체에 적용되는 라이선스는 정하지 않았다.
+
+SK텔레콤, Apple과 관계없는 개인 프로젝트다.
